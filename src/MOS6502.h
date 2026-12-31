@@ -5,11 +5,13 @@
 // The instructions are AppleWin's (source/CPU), generated into the .inl files
 // by Data/gen_mos6502.py.  GPL v2 or later, as AppleWin (LICENSE).
 //
-// Memory is a flat 64K array the host owns.  As in AppleWin's fast path:
-//  * instruction bytes and operands are read straight from `mem`;
-//  * data reads in $C000-$CFFF go to `ioRead`, every other read to `mem`;
-//  * a write goes to `memWrite[page]` (a pointer to the page's 256 bytes) if
-//    it is set, else, in $C000-$CFFF, to `ioWrite`, else nowhere (ROM).
+// Memory is 256 pages of 256 bytes the host owns, reached through a pointer
+// each to read (`memRead`) and to write (`memWrite`): a flat 64K array as
+// constructed; the host points pages elsewhere to bank memory.
+//  * opcodes and data in $C000-$CFFF are read by `ioRead`, everything else
+//    (instructions' operands there too) from `memRead[page]`;
+//  * a write goes to `memWrite[page]` if it is set, else, in $C000-$CFFF, to
+//    `ioWrite`, else nowhere (ROM).
 #pragma once
 
 #include <stdint.h>
@@ -47,21 +49,24 @@ public:
     typedef uint8_t (*IoRead)(void *context, uint16_t address, uint64_t cycles);
     typedef void (*IoWrite)(void *context, uint16_t address, uint8_t value, uint64_t cycles);
 
-    // `memory`: 64K, owned by the host.  Every page starts writable.
+    // `memory`: 64K, owned by the host.  Every page starts there, writable.
     CPU(uint8_t *memory, Variant variant = Variant::NMOS6502);
 
     Variant variant;
     Registers regs;
-    uint8_t *mem;
+    uint8_t *const mem; // as constructed
+    // Each page's 256 bytes, to read (never nullptr) and to write (nullptr:
+    // read-only).  To be changed between run()s or by ioRead / ioWrite.
+    const uint8_t *memRead[256];
     uint8_t *memWrite[256];
-    IoRead ioRead = nullptr;   // nullptr: reads come from mem
+    IoRead ioRead = nullptr;   // nullptr: reads come from memRead
     IoWrite ioWrite = nullptr; // nullptr: dropped
     void *ioContext = nullptr;
 
     // Cycles run since construction.
     uint64_t cycles = 0;
 
-    // Make pages [first, last] read-only (ROM) or writable again.
+    // Make pages [first, last] read-only (ROM) or writable again (in `mem`).
     void setReadOnly(uint8_t firstPage, uint8_t lastPage, bool readOnly = true);
 
     // RESET: SP down by 3, I set (the 65C02 clears D), PC from $FFFC.
@@ -80,6 +85,7 @@ public:
 private:
     template <bool CMOS> uint32_t execute(uint32_t totalCycles);
     void interrupt(uint16_t vector);
+    void push(uint8_t value);
 };
 
 } // namespace mos6502

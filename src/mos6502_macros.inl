@@ -49,32 +49,32 @@
 		 regs.pc += 2;
 #define _IABS_NMOS	base = RD16(regs.pc);				\
 		 if ((base & 0xFF) == 0xFF)								\
-		       addr = *(mem+base)+((WORD)*(mem+(base&0xFF00))<<8);	\
+		       addr = RD8(base)+((WORD)RD8((base&0xFF00))<<8);	\
 		 else                                                   \
 		       addr = RD16(base);						\
 		 regs.pc += 2;
 #define IMM	 addr = regs.pc++;
-#define _INDX	base = ((*(mem+regs.pc++))+regs.x) & 0xFF;		\
+#define _INDX	base = ((RD8(regs.pc++))+regs.x) & 0xFF;		\
 		 if (base == 0xFF)										\
-		     addr = *(mem+0xFF)+(((WORD)*mem)<<8);				\
+		     addr = RD8(0xFF)+(((WORD)RD8(0))<<8);				\
 		 else													\
 		     addr = RD16(base);
-#define _INDY_CONST	if (*(mem+regs.pc) == 0xFF)             /*no extra cycle for page-crossing*/ \
-		     base = *(mem+0xFF)+(((WORD)*mem)<<8);				\
+#define _INDY_CONST	if (RD8(regs.pc) == 0xFF)             /*no extra cycle for page-crossing*/ \
+		     base = RD8(0xFF)+(((WORD)RD8(0))<<8);				\
 		 else													\
-		     base = RD16(*(mem+regs.pc));				\
+		     base = RD16(RD8(regs.pc));				\
 		 regs.pc++;												\
 		 addr = base+(WORD)regs.y;
 #define _INDY_OPT _INDY_CONST; CHECK_PAGE_CHANGE;
-#define _IZPG	base = *(mem+regs.pc++);						\
+#define _IZPG	base = RD8(regs.pc++);						\
 		 if (base == 0xFF)										\
-		     addr = *(mem+0xFF)+(((WORD)*mem)<<8);				\
+		     addr = RD8(0xFF)+(((WORD)RD8(0))<<8);				\
 		 else													\
 		     addr = RD16(base);
-#define _REL	addr = (signed char)*(mem+regs.pc++);
-#define _ZPG	addr =   *(mem+regs.pc++);
-#define _ZPGX	addr = ((*(mem+regs.pc++))+regs.x) & 0xFF;
-#define _ZPGY	addr = ((*(mem+regs.pc++))+regs.y) & 0xFF;
+#define _REL	addr = (signed char)RD8(regs.pc++);
+#define _ZPG	addr =   RD8(regs.pc++);
+#define _ZPGX	addr = ((RD8(regs.pc++))+regs.x) & 0xFF;
+#define _ZPGY	addr = ((RD8(regs.pc++))+regs.y) & 0xFF;
 #undef asl
 #undef lsr
 #undef rol
@@ -452,10 +452,10 @@ inline int CARRY_BACKWARD(bool flagc) { return flagc ? 0 : 1; }
 #define INY	 ++regs.y;						    \
 		 SETNZ(regs.y)
 #define JMP	 regs.pc = addr;
-#define _JSR	 addr = *(LPBYTE)(mem+regs.pc); regs.pc++;	    \
+#define _JSR	 addr = RD8(regs.pc); regs.pc++;	    \
 		 PUSH(regs.pc >> 8)					    \
 		 PUSH(regs.pc & 0xFF)					    \
-		 regs.pc = addr | (*(LPBYTE)(mem+regs.pc)) << 8; /* GH#1257 */
+		 regs.pc = addr | (RD8(regs.pc)) << 8; /* GH#1257 */
 #define LAS	 /*bSlowerOnPagecross = 1*/;						    \
 		 val = (BYTE)(READ(addr) & regs.sp);				    \
 		 regs.a = regs.x = (BYTE) val;				    \

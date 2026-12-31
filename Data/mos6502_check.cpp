@@ -11,6 +11,13 @@
 //     Compares with AppleWin, case by case: CASES.bin written by
 //     applewin_cases.cpp (AppleWin's own CPU code on random single
 //     instructions; its format is described there).
+//
+//   Both run twice: in flat memory, then with each page elsewhere (memRead,
+//   memWrite), in reverse order in another array.
+//
+//   mos6502_check banks
+//     A page read from one bank and written to another; the stack in a bank;
+//     a bank switched by an I/O write, for the next instruction.
 #include "MOS6502.h"
 
 #include <cstdio>
@@ -20,9 +27,32 @@
 
 using namespace mos6502;
 
-static uint8_t memory[0x10000];
+static uint8_t memory[0x10000], paged[0x10000];
 
-static int klaus(const char *path, bool cmos, uint16_t expected)
+// Page `page` in `paged`.
+static uint8_t *pagedPage(int page) { return paged + (255 - page) * 256; }
+
+// `cpu` on `paged`, holding what `memory` holds; `memory` filled with JAMs
+// ($02), which it must not read.
+static void movePages(CPU &cpu)
+{
+    for (int page = 0; page < 256; page++) {
+        memcpy(pagedPage(page), memory + page * 256, 256);
+        cpu.memRead[page] = cpu.memWrite[page] = pagedPage(page);
+    }
+    memset(memory, 0x02, sizeof memory);
+}
+
+// What `paged` holds back in `memory`; false if `memory` was written meanwhile.
+static bool collectPages()
+{
+    bool untouched = true;
+    for (uint8_t b : memory) untouched = untouched && b == 0x02;
+    for (int page = 0; page < 256; page++) memcpy(memory + page * 256, pagedPage(page), 256);
+    return untouched;
+}
+
+static int klaus(const char *path, bool cmos, uint16_t expected, bool banked)
 {
     FILE *f = fopen(path, "rb");
     if (!f || fread(memory, 1, 0x10000, f) != 0x10000) {
@@ -32,6 +62,7 @@ static int klaus(const char *path, bool cmos, uint16_t expected)
     fclose(f);
     CPU cpu(memory, cmos ? Variant::CMOS65C02 : Variant::NMOS6502);
     cpu.regs.pc = 0x0400;
+    if (banked) movePages(cpu);
     uint64_t instructions = 0;
     for (;;) {
         uint16_t pc = cpu.regs.pc;
@@ -43,7 +74,7 @@ static int klaus(const char *path, bool cmos, uint16_t expected)
             return 1;
         }
     }
-    printf("%s: trap at $%04X after %llu instructions, %llu cycles\n", path, cpu.regs.pc,
+    printf("%s%s: trap at $%04X after %llu instructions, %llu cycles\n", path, banked ? " (paged)" : "", cpu.regs.pc,
            (unsigned long long)instructions, (unsigned long long)cpu.cycles);
     if (cpu.regs.pc == expected) return 0;
     printf("FAILED: expected the trap at $%04X\n", expected);
@@ -57,7 +88,7 @@ template <typename T> static T get(FILE *f)
     return v;
 }
 
-static int cases(const char *path)
+static int cases(const char *path, bool banked)
 {
     FILE *f = fopen(path, "rb");
     if (!f) {
@@ -93,12 +124,14 @@ static int cases(const char *path)
         // The harness's IO reads come from memory and its writes go there
         // (every page writable): as here with no ioRead/ioWrite.
         cpu.regs = {a, x, y, p, pc, (uint16_t)(0x100 | sp), 0};
+        if (banked) movePages(cpu);
         uint32_t cyc = cpu.run(1);
+        bool stray = banked && !collectPages();
 
         std::vector<uint8_t> expected(start);
         memcpy(expected.data() + pc, code, 3);
         for (auto &ch : changed) expected[ch.first] = ch.second;
-        bool ok = cpu.regs.pc == opc && cpu.regs.a == oa && cpu.regs.x == ox && cpu.regs.y == oy &&
+        bool ok = !stray && cpu.regs.pc == opc && cpu.regs.a == oa && cpu.regs.x == ox && cpu.regs.y == oy &&
                   cpu.regs.ps == op && (uint8_t)cpu.regs.sp == osp && cyc == ocycles && cpu.regs.bJammed == ojam &&
                   memcmp(expected.data(), memory, 0x10000) == 0;
         if (!ok && ++failed <= 20)
@@ -109,15 +142,60 @@ static int cases(const char *path)
                    memcmp(expected.data(), memory, 0x10000) ? " (memory differs)" : "");
         n++;
     }
-    printf("%s: %s, %ld cases, %ld differ from AppleWin\n", path, cmos ? "65C02" : "6502", n, failed);
+    printf("%s%s: %s, %ld cases, %ld differ from AppleWin\n", path, banked ? " (paged)" : "", cmos ? "65C02" : "6502", n,
+           failed);
     return failed ? 1 : 0;
+}
+
+static uint8_t bank[0x10000];
+
+static int banks()
+{
+    static const uint8_t program[] = {
+        0xEE, 0x10, 0x20, // 0300 INC $2010   read in one bank, written in the other
+        0xAD, 0x10, 0x20, // 0303 LDA $2010
+        0x48,             // 0306 PHA
+        0x20, 0x20, 0x03, // 0307 JSR $0320
+        0x8D, 0x00, 0xC0, // 030A STA $C000   switches page $03 to the bank
+        0xEA,             // 030D NOP         (the bank's: LDX #$5A)
+    };
+    memset(memory, 0, sizeof memory);
+    memset(bank, 0, sizeof bank);
+    memcpy(memory + 0x0300, program, sizeof program);
+    memory[0x0320] = 0x60; // RTS
+    bank[0x030D] = 0xA2, bank[0x030E] = 0x5A;
+    memory[0x2010] = 0x41;
+
+    CPU cpu(memory);
+    cpu.setReadOnly(0xC0, 0xCF);
+    cpu.memWrite[0x20] = bank + 0x2000;
+    cpu.memRead[0x01] = cpu.memWrite[0x01] = bank + 0x0100;
+    cpu.ioContext = &cpu;
+    cpu.ioWrite = [](void *c, uint16_t, uint8_t, uint64_t) { static_cast<CPU *>(c)->memRead[0x03] = bank + 0x0300; };
+    cpu.regs.pc = 0x0300;
+    for (int i = 0; i < 7; i++) cpu.step();
+
+    bool ok = memory[0x2010] == 0x41 && bank[0x2010] == 0x42 && cpu.regs.a == 0x41 && // INC, LDA
+              bank[0x01FF] == 0x41 && bank[0x01FE] == 0x03 && bank[0x01FD] == 0x09 && // PHA, JSR
+              memory[0x01FF] == 0 && cpu.regs.sp == 0x01FE &&                         // RTS
+              cpu.regs.x == 0x5A && cpu.regs.pc == 0x030F;                            // the switch
+    printf("banks: %s\n", ok ? "ok" : "FAILED");
+    return ok ? 0 : 1;
 }
 
 int main(int argc, char **argv)
 {
     if (argc >= 5 && !strcmp(argv[1], "klaus"))
-        return klaus(argv[2], !strcmp(argv[3], "65c02"), (uint16_t)strtoul(argv[4], nullptr, 16));
-    if (argc >= 3 && !strcmp(argv[1], "cases")) return cases(argv[2]);
-    fprintf(stderr, "usage: %s klaus FILE.bin 6502|65c02 TRAP | cases CASES.bin\n", argv[0]);
+        for (bool banked : {false, true}) {
+            int r = klaus(argv[2], !strcmp(argv[3], "65c02"), (uint16_t)strtoul(argv[4], nullptr, 16), banked);
+            if (r || banked) return r;
+        }
+    if (argc >= 3 && !strcmp(argv[1], "cases"))
+        for (bool banked : {false, true}) {
+            int r = cases(argv[2], banked);
+            if (r || banked) return r;
+        }
+    if (argc >= 2 && !strcmp(argv[1], "banks")) return banks();
+    fprintf(stderr, "usage: %s klaus FILE.bin 6502|65c02 TRAP | cases CASES.bin | banks\n", argv[0]);
     return 2;
 }

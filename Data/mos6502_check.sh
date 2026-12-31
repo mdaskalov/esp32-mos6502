@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks the library on the host (macOS, Linux): Klaus Dormann's functional
-# tests, then every opcode against AppleWin's own CPU code on random
-# instructions.
+# tests, every opcode against AppleWin's own CPU code on random
+# instructions, banked memory.
 #
 # Usage: APPLEWIN=dir KLAUS=dir Data/mos6502_check.sh [CASES_PER_OPCODE]
 #   APPLEWIN  a checkout of https://github.com/AppleWin/AppleWin
@@ -29,6 +29,8 @@ CASES="${1:-1000}"
 cases() {
     "$OUT/applewin_cases" "$OUT/$1.bin" "$CASES" "$1" && "$OUT/check" cases "$OUT/$1.bin"
 }
+
+"$OUT/check" banks
 
 # The four checks at once; their output in order.
 "$OUT/check" klaus "$KLAUS/6502_functional_test.bin" 6502 3469 > "$OUT/1.log" 2>&1 & p1=$!

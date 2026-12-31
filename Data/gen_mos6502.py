@@ -9,6 +9,8 @@ macros and opcode tables and adapts them for the ESP32:
   * `*(LPWORD)(mem+X)` (an unaligned 16-bit load: a LoadStoreAlignment fault
     on Xtensa, and a read past $FFFF in AppleWin) becomes `RD16(X)`, two byte
     reads with the address wrapping at $FFFF;
+  * the other reads of `mem` (`*(mem+X)`, `*(LPBYTE)(mem+X)`, `*mem`) become
+    `RD8(X)`: MOS6502.cpp reads through its page table (`memRead`);
   * the `_ALT` (slow path, banked memory), `F8xx` and memVidHD variants and
     AppleWin's own _READ/_WRITE/_PUSH/_POP are dropped: MOS6502.cpp defines
     READ, WRITE, PUSH and POP itself;
@@ -43,14 +45,14 @@ DROP = re.compile(
 )
 
 
-def rd16(text):
-    """`*(LPWORD)(mem+X)` -> `RD16(X)`, nested ones too."""
-    key = "*(LPWORD)(mem+"
+def reads(text, cast, name):
+    """`*CAST(mem+X)` -> `NAME(X)`, nested ones too."""
+    key = "*" + cast + "(mem+"
     while True:
         i = text.find(key)
         if i < 0:
             return text
-        j = i + len("*(LPWORD)")          # at the '(' of (mem+...)
+        j = i + len("*" + cast)           # at the '(' of (mem+...)
         depth = 0
         for k in range(j, len(text)):
             if text[k] == "(":
@@ -60,7 +62,7 @@ def rd16(text):
                 if depth == 0:
                     break
         inner = text[j + len("(mem+"):k]
-        text = text[:i] + "RD16(" + rd16(inner) + ")" + text[k + 1:]
+        text = text[:i] + name + "(" + reads(inner, cast, name) + ")" + text[k + 1:]
 
 
 def macros(lines):
@@ -101,8 +103,11 @@ def main():
     read = lambda f: open(os.path.join(cpu, f), encoding="latin-1").read().splitlines()
 
     body = macros(read("cpu_general.inl")) + [""] + macros(read("cpu_instructions.inl"))
-    text = rd16("\n".join(body)) + "\n"
-    assert "LPWORD" not in text, "an LPWORD access is left"
+    text = "\n".join(body) + "\n"
+    for cast, name in (("(LPWORD)", "RD16"), ("(LPBYTE)", "RD8"), ("", "RD8")):
+        text = reads(text, cast, name)
+    text = re.sub(r"\*mem\b", "RD8(0)", text)
+    assert not re.search(r"\bmem\b|LPWORD|LPBYTE", text), "a direct access of mem is left"
     with open(os.path.join(OUT, "mos6502_macros.inl"), "w") as f:
         f.write(HEADER.format(src="cpu_general.inl and cpu_instructions.inl"))
         f.write(text)

@@ -10,7 +10,6 @@ namespace mos6502 {
 // The names AppleWin's macros use.
 typedef uint8_t BYTE;
 typedef uint16_t WORD;
-typedef uint8_t *LPBYTE;
 
 enum {
     AF_CARRY = FLAG_C,
@@ -30,11 +29,19 @@ enum {
 #define _6502_RESET_VECTOR 0xFFFC
 #define _6502_INTERRUPT_VECTOR 0xFFFE
 
+static inline uint8_t rd8(const uint8_t *const *memRead, uint16_t address)
+{
+    return memRead[address >> 8][address & 0xFF];
+}
+
 // A little-endian word, wrapping at $FFFF.  Byte reads: Xtensa faults on an
 // unaligned 16-bit load.
-static inline uint16_t rd16(const uint8_t *mem, uint16_t address)
+static inline uint16_t rd16(const uint8_t *const *memRead, uint16_t address)
 {
-    return (uint16_t)(mem[address] | (mem[(uint16_t)(address + 1)] << 8));
+    const uint8_t *page = memRead[address >> 8];
+    uint8_t low = address & 0xFF;
+    uint8_t high = low != 0xFF ? page[low + 1] : memRead[(uint8_t)((address >> 8) + 1)][0];
+    return (uint16_t)(page[low] | high << 8);
 }
 
 // Macro names AppleWin uses that the host's headers might also define.
@@ -45,12 +52,13 @@ static inline uint16_t rd16(const uint8_t *mem, uint16_t address)
 #include "mos6502_macros.inl"
 
 // What AppleWin's CPU.cpp and cpu6502.h define for the fast path.
-#define RD16(address) rd16(mem, (uint16_t)(address))
+#define RD8(address) rd8(memRead, (uint16_t)(address))
+#define RD16(address) rd16(memRead, (uint16_t)(address))
 #define IN_IO(address) (((address) & 0xF000) == 0xC000)
 #define CYC(a) uExecutedCycles += (a) + uExtraCycles;
 
 #define READ(address) \
-    ((IN_IO(address) && ioRd) ? ioRd(ioCtx, (address), cycles + uExecutedCycles) : mem[(address)])
+    ((IN_IO(address) && ioRd) ? ioRd(ioCtx, (address), cycles + uExecutedCycles) : RD8(address))
 
 #define WRITE(value)                                                   \
     {                                                                  \
@@ -61,11 +69,14 @@ static inline uint16_t rd16(const uint8_t *mem, uint16_t address)
             ioWr(ioCtx, addr, (BYTE)(value), cycles + uExecutedCycles); \
     }
 
-#define POP (mem[(regs.sp >= _6502_STACK_END) ? (regs.sp = _6502_STACK_BEGIN) : ++regs.sp])
-#define PUSH(value)                     \
-    mem[regs.sp--] = (BYTE)(value);     \
-    if (regs.sp < _6502_STACK_BEGIN)    \
-        regs.sp = _6502_STACK_END;
+#define POP RD8((regs.sp >= _6502_STACK_END) ? (regs.sp = _6502_STACK_BEGIN) : ++regs.sp)
+#define PUSH(value)                                             \
+    {                                                           \
+        if (uint8_t *stack = memWrite[_6502_STACK_PAGE])        \
+            stack[regs.sp & 0xFF] = (BYTE)(value);              \
+        if (--regs.sp < _6502_STACK_BEGIN)                      \
+            regs.sp = _6502_STACK_END;                          \
+    }
 
 #define BRK_NMOS _BRK_NMOS
 #define BRK_CMOS _BRK_CMOS
@@ -92,6 +103,8 @@ CPU::CPU(uint8_t *memory, Variant variant) : variant(variant), mem(memory)
     memset(&regs, 0, sizeof regs);
     regs.sp = 0x01FF;
     regs.ps = FLAG_R | FLAG_B | FLAG_I;
+    for (int page = 0; page < 256; page++)
+        memRead[page] = mem + page * 256;
     setReadOnly(0x00, 0xFF, false);
 }
 
@@ -107,23 +120,25 @@ void CPU::reset()
     regs.ps |= FLAG_I | FLAG_R | FLAG_B;
     if (variant == Variant::CMOS65C02)
         regs.ps &= ~FLAG_D;
-    regs.pc = rd16(mem, _6502_RESET_VECTOR);
+    regs.pc = RD16(_6502_RESET_VECTOR);
     regs.bJammed = 0;
     cycles += 7;
 }
 
+void CPU::push(uint8_t value)
+{
+    PUSH(value)
+}
+
 void CPU::interrupt(uint16_t vector)
 {
-    mem[regs.sp] = regs.pc >> 8;
-    regs.sp = 0x0100 | (uint8_t)(regs.sp - 1);
-    mem[regs.sp] = regs.pc & 0xFF;
-    regs.sp = 0x0100 | (uint8_t)(regs.sp - 1);
-    mem[regs.sp] = (regs.ps & ~FLAG_B) | FLAG_R;
-    regs.sp = 0x0100 | (uint8_t)(regs.sp - 1);
+    push(regs.pc >> 8);
+    push(regs.pc & 0xFF);
+    push((regs.ps & ~FLAG_B) | FLAG_R);
     regs.ps |= FLAG_I;
     if (variant == Variant::CMOS65C02)
         regs.ps &= ~FLAG_D;
-    regs.pc = rd16(mem, vector);
+    regs.pc = RD16(vector);
     cycles += 7;
 }
 
@@ -152,7 +167,6 @@ template <bool CMOS>
 uint32_t CPU::execute(uint32_t uTotalCycles)
 {
     Registers regs = this->regs;
-    uint8_t *const mem = this->mem;
     const IoRead ioRd = ioRead;
     const IoWrite ioWr = ioWrite;
     void *const ioCtx = ioContext;
@@ -165,7 +179,7 @@ uint32_t CPU::execute(uint32_t uTotalCycles)
 
     do {
         uint32_t uExtraCycles = 0;
-        BYTE iOpcode = IN_IO(regs.pc) && ioRd ? ioRd(ioCtx, regs.pc, cycles + uExecutedCycles) : mem[regs.pc];
+        BYTE iOpcode = IN_IO(regs.pc) && ioRd ? ioRd(ioCtx, regs.pc, cycles + uExecutedCycles) : RD8(regs.pc);
         regs.pc++;
 
         if (CMOS) {

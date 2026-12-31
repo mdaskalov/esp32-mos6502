@@ -1,6 +1,6 @@
 {
   "name": "MOS6502",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "The NMOS 6502 and the 65C02 as AppleWin runs them: all 256 opcodes and their cycles, for the ESP32 and other microcontrollers",
   "keywords": ["6502", "65c02", "emulator", "microprocessor", "8bit", "apple2"],
   "authors": [{ "name": "Milko Daskalov", "maintainer": true }],
